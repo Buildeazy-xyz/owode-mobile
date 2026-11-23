@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  Share, Alert,
+  Share, Alert, TextInput, KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -25,24 +25,85 @@ export default function AddMoneyScreen() {
   const [accountName, setAccountName] = useState(route.params?.accountName ?? '');
   const [bankName, setBankName] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
 
-  // Fetch (or create) this customer's dedicated funding account.
+  // Wema (ALATPay) account set-up: BVN -> code sent to the BVN phone -> account number.
+  const [available, setAvailable] = useState(true);
+  const [testMode, setTestMode] = useState(false);
+  const [hasBVN, setHasBVN] = useState(false);
+  const [step, setStep] = useState<'intro' | 'otp'>('intro');
+  const [bvn, setBvn] = useState('');
+  const [otp, setOtp] = useState('');
+  const [otpMessage, setOtpMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [resendIn, setResendIn] = useState(0);
+
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const t = setTimeout(() => setResendIn(n => n - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendIn]);
+
+  // Fetch this customer's Wema account number, or what they need to get one.
   const loadAccount = useCallback(async () => {
     try {
       setIsLoading(true);
-      const res = await api.post('/providus/account');
+      setLoadFailed(false);
+      const res = await api.get('/alatpay/account');
       const d = res.data?.data;
-      if (d?.accountNumber && d?.bankName) {
-        setAccountNumber(d.accountNumber);
-        setAccountName(d.accountName || '');
-        setBankName(d.bankName);
+      setAvailable(!!d?.available);
+      setTestMode(d?.mode === 'test');
+      setHasBVN(!!d?.hasBVN);
+      if (d?.account?.accountNumber) {
+        setAccountNumber(d.account.accountNumber);
+        setAccountName(d.account.accountName || '');
+        setBankName(d.account.bankName || 'Wema Bank');
+      } else if (d?.otpPending) {
+        setStep('otp');
       }
     } catch {
-      // Leave the screen in its not-ready state; the retry button handles it.
+      setLoadFailed(true);
     } finally {
       setIsLoading(false);
     }
   }, []);
+
+  const sendCode = useCallback(async () => {
+    setError('');
+    if (!hasBVN && (testMode ? bvn.length < 10 : bvn.length !== 11)) { setError('Enter your 11-digit BVN'); return; }
+    try {
+      setBusy(true);
+      const res = await api.post('/alatpay/account/start', hasBVN ? {} : { bvn });
+      setOtpMessage(res.data?.data?.message || 'We sent a code to the phone number on your BVN.');
+      setOtp('');
+      setStep('otp');
+      setResendIn(60);
+    } catch (e: any) {
+      setError(e?.response?.data?.message || 'Could not send the code. Check your network and try again.');
+    } finally {
+      setBusy(false);
+    }
+  }, [hasBVN, bvn]);
+
+  const verifyCode = useCallback(async () => {
+    setError('');
+    if (otp.length < 4) { setError('Enter the code we sent you'); return; }
+    try {
+      setBusy(true);
+      const res = await api.post('/alatpay/account/verify', { otp });
+      const d = res.data?.data;
+      if (d?.accountNumber) {
+        setAccountNumber(d.accountNumber);
+        setAccountName(d.accountName || '');
+        setBankName(d.bankName || 'Wema Bank');
+      }
+    } catch (e: any) {
+      setError(e?.response?.data?.message || 'That code did not work. Check it and try again.');
+    } finally {
+      setBusy(false);
+    }
+  }, [otp]);
 
   useEffect(() => { loadAccount(); }, [loadAccount]);
 
@@ -85,17 +146,98 @@ export default function AddMoneyScreen() {
         </View>
       );
     }
-    if (!ready) {
+    if (loadFailed) {
       return (
         <View style={[styles.card, styles.cardCentered]}>
-          <Text style={styles.phTitle}>Setting up your account number...</Text>
-          <Text style={styles.phText}>
-            Your partner bank is creating your number. This usually takes under a minute.
-          </Text>
-          <TouchableOpacity style={styles.outlineBtn} onPress={loadAccount} activeOpacity={0.8}>
+          <Text style={styles.phTitle}>Could not load your account</Text>
+          <Text style={styles.phText}>Check your internet connection and try again.</Text>
+          <TouchableOpacity style={styles.outlineBlock} onPress={loadAccount} activeOpacity={0.8}>
             <Icon name="refresh" size={18} color="#ffffff" width={2} />
-            <Text style={styles.outlineText}>Check again</Text>
+            <Text style={styles.outlineText}>Try again</Text>
           </TouchableOpacity>
+        </View>
+      );
+    }
+    if (!ready && !available) {
+      return (
+        <View style={[styles.card, styles.cardCentered]}>
+          <Text style={styles.phTitle}>Bank transfers are coming soon</Text>
+          <Text style={styles.phText}>
+            You'll soon get your own Wema Bank account number here. For now, pay cash to your OWODE agent.
+          </Text>
+        </View>
+      );
+    }
+    if (!ready && step === 'intro') {
+      return (
+        <View style={styles.card}>
+          <Text style={styles.cardLabel}>GET YOUR OWN ACCOUNT NUMBER</Text>
+          <Text style={styles.setupTitle}>A Wema Bank account number, just for you</Text>
+          <Text style={styles.phTextLeft}>
+            {hasBVN
+              ? "We'll send a code to the phone number linked to your BVN to confirm it's you."
+              : "Enter your BVN. We'll send a code to the phone number linked to it to confirm it's you."}
+          </Text>
+          {!hasBVN ? (
+            <TextInput
+              style={styles.input}
+              value={bvn}
+              onChangeText={t => { setBvn(t.replace(/\D/g, '').slice(0, 11)); setError(''); }}
+              placeholder={testMode ? 'Test BVN: 2222222222' : '11-digit BVN'}
+              placeholderTextColor={ds.muted}
+              keyboardType="number-pad"
+              maxLength={11}
+              accessibilityLabel="BVN"
+            />
+          ) : null}
+          {error ? <Text style={styles.err}>{error}</Text> : null}
+          <TouchableOpacity
+            style={[styles.goldBlock, busy && styles.dim]}
+            onPress={sendCode}
+            disabled={busy}
+            activeOpacity={0.85}
+          >
+            {busy ? <OwodeLoader size="small" color={ds.hero} /> : <Text style={styles.goldText}>Send me a code</Text>}
+          </TouchableOpacity>
+          <Text style={styles.tinyNote}>Dial *565*0# on your registered line if you don't know your BVN.</Text>
+        </View>
+      );
+    }
+    if (!ready && step === 'otp') {
+      return (
+        <View style={styles.card}>
+          <Text style={styles.cardLabel}>ENTER THE CODE</Text>
+          <Text style={styles.phTextLeft}>{otpMessage || 'We sent a code to the phone number on your BVN.'}</Text>
+          <TextInput
+            style={[styles.input, styles.otpInput]}
+            value={otp}
+            onChangeText={t => { setOtp(t.replace(/\D/g, '').slice(0, 8)); setError(''); }}
+            placeholder="••••••"
+            placeholderTextColor={ds.muted}
+            keyboardType="number-pad"
+            maxLength={8}
+            autoFocus
+            accessibilityLabel="Verification code"
+          />
+          {error ? <Text style={styles.err}>{error}</Text> : null}
+          <TouchableOpacity
+            style={[styles.goldBlock, busy && styles.dim]}
+            onPress={verifyCode}
+            disabled={busy}
+            activeOpacity={0.85}
+          >
+            {busy ? <OwodeLoader size="small" color={ds.hero} /> : <Text style={styles.goldText}>Confirm</Text>}
+          </TouchableOpacity>
+          <View style={styles.rowBetween}>
+            <TouchableOpacity onPress={() => { setStep('intro'); setError(''); }} activeOpacity={0.7}>
+              <Text style={styles.link}>Back</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={sendCode} disabled={resendIn > 0 || busy} activeOpacity={0.7}>
+              <Text style={[styles.link, (resendIn > 0 || busy) && styles.linkOff]}>
+                {resendIn > 0 ? `Resend in ${resendIn}s` : 'Resend code'}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
       );
     }
@@ -138,9 +280,11 @@ export default function AddMoneyScreen() {
           <Icon name="back" size={20} color={ds.ink} width={2} />
         </TouchableOpacity>
         <Text style={styles.h1} numberOfLines={1}>Add money</Text>
+        {testMode ? <Text style={styles.testBadge}>TEST MODE</Text> : null}
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         <Text style={styles.intro}>
           Transfer from any Nigerian bank app to the account below. Your OWODE wallet is credited as soon as the bank confirms.
         </Text>
@@ -163,10 +307,11 @@ export default function AddMoneyScreen() {
         <View style={styles.note}>
           <Icon name="shield" size={18} color={ds.muted} width={2} />
           <Text style={styles.noteText}>
-            This number is created for you by our partner bank. If it hasn't appeared yet, wait a moment. Never send money to a number that isn't shown here.
+            This number is created for you by Wema Bank and is linked to your BVN. Never send money to a number that isn't shown here, and never share your code with anyone.
           </Text>
         </View>
       </ScrollView>
+      </KeyboardAvoidingView>
     </View>
   );
 }
@@ -201,6 +346,19 @@ const styles = StyleSheet.create({
   otherTile: { width: 40, height: 40, borderRadius: 12, backgroundColor: ds.blueSoft, alignItems: 'center', justifyContent: 'center' },
   otherName: { fontSize: 14, lineHeight: 17, color: ds.ink, fontFamily: F.b },
   otherSub: { fontSize: 12, lineHeight: 15, color: ds.muted, fontFamily: F.r },
+
+  setupTitle: { fontSize: 20, lineHeight: 25, color: '#ffffff', fontFamily: F.x },
+  phTextLeft: { fontSize: 13, lineHeight: 20, color: ds.onHero, fontFamily: F.r },
+  input: { height: 52, borderRadius: 14, backgroundColor: '#ffffff', paddingHorizontal: 16, fontSize: 18, lineHeight: 22, color: ds.ink, fontFamily: F.b, letterSpacing: 1.5, ...tnum },
+  otpInput: { textAlign: 'center', fontSize: 24, letterSpacing: 8 },
+  err: { fontSize: 13, lineHeight: 18, color: '#ffb4b4', fontFamily: F.s },
+  tinyNote: { fontSize: 12, lineHeight: 17, color: ds.onHero, fontFamily: F.r },
+  link: { fontSize: 14, lineHeight: 18, color: ds.gold, fontFamily: F.b, paddingVertical: 6 },
+  linkOff: { color: ds.onHero, opacity: 0.6 },
+  goldBlock: { alignSelf: 'stretch', height: 50, borderRadius: 14, backgroundColor: ds.gold, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  outlineBlock: { minHeight: 48, paddingHorizontal: 22, borderRadius: 14, borderWidth: 1, borderColor: ds.heroBtn, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  dim: { opacity: 0.6 },
+  testBadge: { marginLeft: 'auto', fontSize: 11, lineHeight: 13, color: ds.goldInk, fontFamily: F.x, backgroundColor: ds.goldSoft, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, overflow: 'hidden', letterSpacing: 0.6 },
 
   note: { flexDirection: 'row', gap: 10, alignItems: 'flex-start', paddingHorizontal: 4 },
   noteText: { flex: 1, fontSize: 12, lineHeight: 18, color: ds.muted, fontFamily: F.r },
