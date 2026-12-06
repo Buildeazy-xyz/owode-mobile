@@ -7,7 +7,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import BottomNav from '../components/BottomNav'
 import Icon, { IconName } from '../components/Icon'
 import { useAuth } from '../context/AuthContext'
-import { walletAPI, savingsAPI, userAjoAPI, guaranteedAjoAPI } from '../utils/api'
+import { walletAPI, savingsAPI, userAjoAPI, guaranteedAjoAPI, cashAjoAPI } from '../utils/api'
+import type { CashAjo } from './CashAjoScreen'
 import * as Haptics from 'expo-haptics'
 import { isBiometricEnabled, getBiometricType } from '../utils/biometrics'
 import AsyncStorage from '@react-native-async-storage/async-storage'
@@ -54,6 +55,7 @@ export default function DashboardScreen({ navigation }: any) {
   const [wallet, setWallet] = useState<any>(null)
   const [savedInGoals, setSavedInGoals] = useState(0)
   const [ajoDue, setAjoDue] = useState<null | { group: any; kind: AjoKind }>(null)
+  const [cashAjo, setCashAjo] = useState<CashAjo | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [notifications, setNotifications] = useState<Notification[]>([])
   const [balanceVisible, setBalanceVisible] = useState(true)
@@ -131,9 +133,18 @@ export default function DashboardScreen({ navigation }: any) {
     } catch {}
   }
 
+  // Cash an OWODE agent collected from this customer (Owodeexpress). Only shown if there is any.
+  const loadCashAjo = async () => {
+    try {
+      const r = await cashAjoAPI.mine()
+      setCashAjo(r.data?.data?.hasCashAjo ? r.data.data : null)
+    } catch {}
+  }
+
   const loadWallet = async () => {
     loadSavedInGoals()
     loadAjoDue()
+    loadCashAjo()
     try {
       const response = await walletAPI.getBalance()
       const data = response.data.data
@@ -298,6 +309,29 @@ export default function DashboardScreen({ navigation }: any) {
     )
   }
 
+  const renderCashAjo = () => {
+    if (!cashAjo) return null
+    const stamps = cashAjo.stampsThisCycle || 0
+    return (
+      <TouchableOpacity style={styles.card} activeOpacity={0.85} onPress={() => navigation.navigate('CashAjo')} accessibilityLabel="Open Cash Àjọ">
+        <View style={styles.rowBetween}>
+          <Text style={styles.eyebrow} numberOfLines={1}>CASH ÀJỌ WITH {String(cashAjo.agentName || 'your agent').toUpperCase()}</Text>
+          <Text style={styles.goldPill}>{stamps} of 31</Text>
+        </View>
+        <View style={[styles.rowBetween, { gap: 12 }]}>
+          <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+            <Text style={styles.dueAmount}>{balanceVisible ? naira(cashAjo.balance || 0) : '••••••'}</Text>
+            <Text style={styles.cardSub} numberOfLines={1}>
+              {cashAjo.disputed ? `${cashAjo.disputed} payment${cashAjo.disputed === 1 ? '' : 's'} being checked` : cashAjo.lastPaidAt ? `Last payment ${friendlyDate(cashAjo.lastPaidAt)}` : 'No payments yet'}
+            </Text>
+          </View>
+          <Icon name="chevron" size={18} color={ds.muted} width={2} />
+        </View>
+        <View style={styles.track}><View style={[styles.trackFill, { width: `${Math.min(100, (stamps / 31) * 100)}%` }]} /></View>
+      </TouchableOpacity>
+    )
+  }
+
   const txs: any[] = wallet?.transactions?.slice(0, 5) || []
 
   return (
@@ -396,6 +430,8 @@ export default function DashboardScreen({ navigation }: any) {
 
         {renderAjoDue()}
 
+        {renderCashAjo()}
+
         {/* Recent activity */}
         <View style={{ gap: 10 }}>
           <View style={styles.rowBetween}>
@@ -478,6 +514,8 @@ const styles = StyleSheet.create({
   dueAmount: { fontSize: 18, lineHeight: 22, color: ds.ink, fontFamily: F.x, ...tnum },
   navyBtn: { height: 46, borderRadius: 12, backgroundColor: ds.navy, alignItems: 'center', justifyContent: 'center' },
   navyBtnText: { color: '#ffffff', fontSize: 15, lineHeight: 18, fontFamily: F.b },
+  track: { height: 6, borderRadius: 3, backgroundColor: ds.divider, overflow: 'hidden' },
+  trackFill: { height: 6, borderRadius: 3, backgroundColor: ds.navy },
 
   sectionTitle: { fontSize: 15, lineHeight: 18, color: ds.ink, fontFamily: F.x },
   link: { fontSize: 13, lineHeight: 16, color: ds.navy, fontFamily: F.b },

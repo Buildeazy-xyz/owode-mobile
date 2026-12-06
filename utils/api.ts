@@ -9,9 +9,28 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' }
 })
 
+// A random ID for this install, so the OWODE Shield can spot a sign-in from a new phone
+// or many accounts opened on one phone. No personal data: just random letters, made once
+// and kept on this phone (it survives log-out).
+let deviceId: string | null = null
+const getDeviceId = async () => {
+  if (deviceId) return deviceId
+  try {
+    deviceId = await AsyncStorage.getItem('owode_device_id')
+    if (!deviceId) {
+      const rand = () => Math.random().toString(36).slice(2, 10)
+      deviceId = 'dev_' + rand() + rand() + rand()
+      await AsyncStorage.setItem('owode_device_id', deviceId)
+    }
+  } catch { deviceId = null }
+  return deviceId
+}
+
 api.interceptors.request.use(async (config) => {
   const token = await AsyncStorage.getItem('owode_token')
   if (token) config.headers.Authorization = `Bearer ${token}`
+  const dev = await getDeviceId()
+  if (dev) config.headers['X-Device-Id'] = dev
   return config
 })
 
@@ -64,6 +83,7 @@ export const walletAPI = {
   getBalance: () => api.get('/wallet/balance'),
   getTransactions: (params?: { from?: string; to?: string; type?: string }) =>
     api.get('/wallet/transactions', { params }),
+  getReceipt: (id: string) => api.get(`/wallet/transactions/${encodeURIComponent(id)}/receipt`),
   transfer: (recipientPhone: string, amount: number, description: string, transactionPin: string, location?: { latitude: number; longitude: number } | null) =>
     api.post('/wallet/transfer', { recipientPhone, amount, description, transactionPin, location })
 }
@@ -126,6 +146,13 @@ export const savingsAPI = {
     api.post('/savings/withdraw', { goalId, transactionPin }),
   getGoals: () => api.get('/savings/goals'),
   getGoal: (id: string) => api.get(`/savings/goals/${id}`)
+}
+
+// Cash Àjọ: cash an OWODE field agent collected from this customer (recorded in Owodeexpress, never in the wallet).
+export const cashAjoAPI = {
+  mine: () => api.get('/field/my-cash'),
+  dispute: (collectionId: string, reason: string) =>
+    api.post(`/field/my-cash/${encodeURIComponent(collectionId)}/dispute`, { reason }),
 }
 
 export default api
